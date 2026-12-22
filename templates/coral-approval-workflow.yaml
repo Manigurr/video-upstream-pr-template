@@ -1,0 +1,234 @@
+name: Video PR Approval Workflow
+description: "Multi-stage approval process for video PR merges"
+version: "1.0"
+
+# Approval stages
+approval_stages:
+  - stage_id: "initial-review"
+    stage_name: "Initial Technical Review"
+    stage_order: 1
+    description: "Technical review by video-team members"
+
+    required_approvals: 1
+    reviewers:
+      - type: "team"
+        name: "video-team"
+        min_members: 1
+      - type: "individual"
+        users: ["video-lead@qualcomm.com"]
+        optional: true
+
+    timeout_hours: 24
+    auto_dismiss_stale: true
+
+    approval_conditions:
+      - condition: "all_validation_passed"
+        requirement: true
+      - condition: "no_conflicts"
+        requirement: true
+      - condition: "merge_topics_success"
+        requirement: true
+
+    rejection_reasons:
+      - "Merge conflicts detected"
+      - "Security vulnerabilities found"
+      - "Incompatible with main codebase"
+      - "Missing required documentation"
+
+    on_approval:
+      - action: "post_comment"
+        message: "✅ Initial technical review passed. Proceeding to quality assurance stage."
+      - action: "set_status"
+        status: "approved"
+        context: "coral/initial-review"
+
+    on_rejection:
+      - action: "post_comment"
+        message: "❌ Initial review rejected. Please address the concerns and update the PR."
+      - action: "request_changes"
+      - action: "notify_author"
+        email: true
+
+  - stage_id: "qa-review"
+    stage_name: "Quality Assurance Review"
+    stage_order: 2
+    description: "QA validation and performance testing"
+
+    required_approvals: 1
+    reviewers:
+      - type: "team"
+        name: "video-qa-team"
+        min_members: 1
+
+    timeout_hours: 24
+
+    approval_conditions:
+      - condition: "all_tests_passed"
+        requirement: true
+      - condition: "performance_benchmarks_met"
+        requirement: true
+      - condition: "no_regressions"
+        requirement: true
+
+    on_approval:
+      - action: "post_comment"
+        message: "✅ QA review passed. Ready for merge."
+      - action: "set_status"
+        status: "qa-approved"
+        context: "coral/qa-review"
+
+  - stage_id: "final-merge"
+    stage_name: "Final Approval & Merge"
+    stage_order: 3
+    description: "Final approval and merge to main"
+
+    required_approvals: 1
+    reviewers:
+      - type: "team"
+        name: "qualcomm-linux/video-admins"
+        min_members: 1
+
+    timeout_hours: 24
+
+    on_approval:
+      - action: "merge_candidate"
+      - action: "post_comment"
+        message: "✅ Merged successfully to video-config!"
+      - action: "close_pr"
+      - action: "create_release_notes"
+      - action: "notify_stakeholders"
+
+# Approval shortcuts (auto-approve conditions)
+auto_approval_rules:
+  - name: "trusted-maintainer"
+    description: "Auto-approve from trusted maintainers"
+    enabled: true
+    reviewers:
+      - type: "team"
+        name: "qualcomm-linux/video-admins"
+    conditions:
+      - "all_validation_passed"
+      - "no_conflicts"
+      - "author_is_trusted_maintainer"
+    stages: ["initial-review", "qa-review"]
+
+  - name: "minor-updates"
+    description: "Fast-track for minor documentation/config updates"
+    enabled: false
+    conditions:
+      - "files_changed_type == 'documentation'"
+      - "lines_changed < 50"
+      - "no_code_changes"
+    reviewers:
+      - type: "team"
+        name: "video-team"
+    stages: ["initial-review"]
+
+# Approval templates
+approval_templates:
+  - template_id: "default"
+    template_name: "Standard Multi-Stage Approval"
+    description: "Requires technical review, QA sign-off, and final merge approval"
+    stages: ["initial-review", "qa-review", "final-merge"]
+
+  - template_id: "fast-track"
+    template_name: "Fast Track (Maintainer Only)"
+    description: "Requires only maintainer approval"
+    stages: ["final-merge"]
+
+  - template_id: "security-review"
+    template_name: "Security-Enhanced Approval"
+    description: "Requires security scan approval in addition to standard approval"
+    stages: ["initial-review", "qa-review", "security-review", "final-merge"]
+
+# Escalation rules
+escalation:
+  - trigger: "approval_timeout"
+    escalate_to:
+      - "video-team@qualcomm.com"
+      - "video-admins@qualcomm.com"
+    notify_after_hours: 24
+    escalation_message: "PR approval pending for 24+ hours"
+
+  - trigger: "repeated_rejection"
+    rejection_count: 3
+    escalate_to:
+      - "video-admins@qualcomm.com"
+    action: "open_issue"
+    issue_template: "approval_blocker"
+
+# Notifications
+notifications:
+  approval_requested:
+    slack:
+      channel: "#video-upstream-ci"
+      message: "🔍 PR #{{ pr_number }} awaiting approval in stage: {{ current_stage }}"
+    email: true
+
+  approval_given:
+    slack:
+      channel: "#video-upstream-ci"
+      message: "✅ PR #{{ pr_number }} approved by {{ approver }} ({{ current_stage }})"
+    email: false
+
+  approval_rejected:
+    slack:
+      channel: "#video-upstream-ci"
+      thread_reply: true
+      message: "❌ PR #{{ pr_number }} rejected by {{ reviewer }}"
+    email: true
+    importance: "high"
+
+  stage_completed:
+    slack:
+      channel: "#video-upstream-ci"
+      message: "✅ Stage {{ completed_stage }} completed. Moving to {{ next_stage }}"
+
+# Audit and logging
+audit:
+  enabled: true
+  log_all_approvals: true
+  retention_days: 90
+
+  events_to_log:
+    - "approval_requested"
+    - "approval_given"
+    - "approval_rejected"
+    - "stage_completed"
+    - "stage_bypassed"
+    - "auto_approval_triggered"
+    - "escalation_triggered"
+
+# Approval metrics
+metrics:
+  track_approval_time:
+    enabled: true
+    alert_threshold_hours: 48
+
+  track_rejection_rate:
+    enabled: true
+    alert_threshold_percent: 30
+
+  track_common_rejection_reasons:
+    enabled: true
+    report_frequency: "weekly"
+
+# Integration with external systems
+integrations:
+  jira:
+    enabled: false
+    update_issues: true
+    transitions:
+      - "In Review -> Approved"
+      - "Approved -> Merged"
+
+  slack:
+    enabled: true
+    webhook_url: "{{ secrets.SLACK_WEBHOOK }}"
+    mention_on_approval: false
+    thread_replies: true
+
+  email:
+    enabled: true
+    smtp_server: "{{ env.SMTP_SERVER }}"
+    from_address: "coral-workflows@qualcomm.com"

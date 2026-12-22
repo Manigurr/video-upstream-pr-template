@@ -1,0 +1,112 @@
+name: Video Upstream PR - Merge & Validate
+description: Coral workflow for video upstream PR validation and merge
+enabled: true
+version: "1.0"
+
+# GitHub webhook trigger
+triggers:
+  - type: github
+    repository: qualcomm-linux/kernel-topics
+    events:
+      - pull_request
+    branches:
+      - tech/mm/video
+    actions:
+      - opened
+      - synchronize
+      - reopened
+
+# Input parameters
+inputs:
+  pr_number:
+    type: number
+    description: PR number from kernel-topics
+    required: true
+
+  pr_branch:
+    type: string
+    description: Source branch name
+    required: true
+    default: tech/mm/video
+
+  pr_title:
+    type: string
+    description: PR title
+    required: false
+
+  pr_author:
+    type: string
+    description: PR author
+    required: false
+
+# Main workflow steps
+steps:
+  - name: Validate Video Topic PR
+    id: validate
+    type: github_workflow
+    settings:
+      repository: qualcomm-linux/video-config
+      workflow: video-topic-update.yml
+      trigger: repository_dispatch
+      event_type: video-topic-pr-opened
+      timeout: 120
+      wait_completion: true
+
+    payload:
+      pr_number: ${{ inputs.pr_number }}
+      pr_branch: ${{ inputs.pr_branch }}
+      pr_title: ${{ inputs.pr_title }}
+      pr_author: ${{ inputs.pr_author }}
+
+  - name: Post Validation Status
+    id: post_status
+    type: github_comment
+    depends_on: validate
+    if: always()
+    settings:
+      repository: qualcomm-linux/kernel-topics
+      issue: ${{ inputs.pr_number }}
+      body: |
+        ## 🎥 Video Config Validation Report
+
+        **Status:** {% if steps.validate.success %}✅ PASSED{% else %}❌ FAILED{% endif %}
+
+        **Workflow:** Video Topic Update - Merge & Validate
+
+        {% if steps.validate.outputs.candidate_ref %}
+        **Candidate Details:**
+        - Ref: `{{ steps.validate.outputs.candidate_ref }}`
+        - SHA: `{{ steps.validate.outputs.candidate_sha }}`
+        - Topics Merged: `{{ steps.validate.outputs.merged_topics }}/49`
+        - Conflicts: `{{ steps.validate.outputs.conflicts }}`
+        {% endif %}
+
+# Approval configuration
+approval:
+  enabled: true
+  required_approvers: 1
+  teams:
+    - video-team
+  timeout_hours: 24
+
+# Notifications
+notifications:
+  - type: slack
+    channel: "#video-upstream-ci"
+    on:
+      - success: "✅ Video PR validated successfully"
+      - failure: "❌ Video PR validation failed"
+
+  - type: email
+    recipients:
+      - video-team@qualcomm.com
+    on:
+      - failure: "Video PR validation failed"
+
+# Configuration
+configuration:
+  github_owner: qualcomm-linux
+  github_repo: video-config
+  workflow_name: Video Topic Update - Merge & Validate
+  os: ubuntu-latest
+  timeout_minutes: 180

@@ -1,0 +1,178 @@
+name: Video Upstream PR - Merge & Validate
+description: "Coral workflow to monitor kernel-topics tech/mm/video PRs and validate against video-config"
+enabled: true
+
+# Trigger configuration
+triggers:
+  - type: github_webhook
+    name: "Kernel Topics Video Branch Monitor"
+    repository: "qualcomm-linux/kernel-topics"
+    events:
+      - pull_request
+    filters:
+      - type: branch_target
+        branches:
+          - "tech/mm/video"
+      - type: pr_action
+        actions:
+          - opened
+          - synchronize
+          - reopened
+
+# Input configuration
+inputs:
+  - name: pr_number
+    description: "PR number from kernel-topics"
+    type: number
+    required: true
+    source: github_webhook_pr_number
+
+  - name: pr_branch
+    description: "Source branch name"
+    type: string
+    required: true
+    default: "tech/mm/video"
+    source: github_webhook_head_ref
+
+  - name: pr_title
+    description: "PR title"
+    type: string
+    source: github_webhook_pr_title
+
+  - name: pr_author
+    description: "PR author"
+    type: string
+    source: github_webhook_pr_author
+
+# Job configuration
+jobs:
+  - name: "Validate Video Topic PR"
+    id: "video-validate"
+    type: "github_workflow"
+
+    # GitHub Action Workflow Trigger
+    github:
+      repository: "qualcomm-linux/video-config"
+      workflow_file: ".github/workflows/video-topic-update.yml"
+
+      # Trigger via repository_dispatch
+      trigger_type: "repository_dispatch"
+      event_type: "video-topic-pr-opened"
+
+      # Pass client_payload
+      client_payload:
+        pr_number: "{{ pr_number }}"
+        pr_branch: "{{ pr_branch }}"
+        pr_title: "{{ pr_title }}"
+        pr_author: "{{ pr_author }}"
+        source_repo: "qualcomm-linux/kernel-topics"
+
+    # Workflow settings
+    settings:
+      timeout_minutes: 120
+      wait_for_completion: true
+      poll_interval_seconds: 30
+
+    # Success/failure conditions
+    conditions:
+      success: "{{ workflow_conclusion == 'success' }}"
+      failure: "{{ workflow_conclusion == 'failure' }}"
+
+  - name: "Post Validation Status"
+    id: "post-status"
+    type: "github_comment"
+    depends_on: "video-validate"
+
+    github:
+      repository: "qualcomm-linux/kernel-topics"
+      issue_number: "{{ pr_number }}"
+
+      comment_template: |
+        ## 🎥 Video Config Validation Report
+
+        **Status:** {% if video_validate.success %}✅ PASSED{% else %}❌ FAILED{% endif %}
+
+        **Workflow Details:**
+        - Workflow: [Video Topic Update - Merge & Validate](https://github.com/qualcomm-linux/video-config/actions)
+        - Run ID: `{{ video_validate.run_id }}`
+        - Duration: `{{ video_validate.duration }}s`
+
+        **Candidate Details:**
+        - Candidate Ref: `{{ video_validate.outputs.candidate_ref }}`
+        - Candidate SHA: `{{ video_validate.outputs.candidate_sha }}`
+        - Topics Merged: `{{ video_validate.outputs.merged_topics }}/49`
+        - Conflicts: `{{ video_validate.outputs.conflicts }}`
+
+        {% if video_validate.failure_reason %}
+        **Failure Reason:**
+        ```
+        {{ video_validate.failure_reason }}
+        ```
+        {% endif %}
+
+        [View Full Workflow Run](https://github.com/qualcomm-linux/video-config/actions/runs/{{ video_validate.run_id }})
+
+    when: "always()"
+
+# Notifications
+notifications:
+  - type: "slack"
+    channel: "#video-upstream-ci"
+    triggers:
+      - success: "✅ Video PR #{{ pr_number }} validation passed"
+      - failure: "❌ Video PR #{{ pr_number }} validation failed"
+
+  - type: "email"
+    recipients:
+      - "{{ pr_author }}@qualcomm.com"
+    subject: "Video Config Validation - PR #{{ pr_number }}"
+    triggers:
+      - failure: "Your video PR validation failed"
+
+# Approval gates (optional)
+approval_gates:
+  - name: "Manual Merge Approval"
+    type: "review"
+    required_approvals: 1
+    reviewers:
+      - "video-team"
+    when: "workflow.success"
+
+# Output configuration
+outputs:
+  - name: candidate_ref
+    description: "Staging repo candidate reference"
+    value: "{{ video_validate.outputs.candidate_ref }}"
+
+  - name: candidate_sha
+    description: "Candidate commit SHA"
+    value: "{{ video_validate.outputs.candidate_sha }}"
+
+  - name: validation_status
+    description: "Overall validation status"
+    value: "{% if video_validate.success %}PASSED{% else %}FAILED{% endif %}"
+
+# Configuration parameters matching your Coral setup
+configuration:
+  github_workflow_repository_owner: "qualcomm-linux"
+  github_workflow_repository: "video-config"
+  workflow_name: "Video Topic Update - Merge & Validate"
+
+  # Workflow IDs (from your config)
+  email_checker_workflow_id: 0
+  pre_merge_checker_workflow_id: 0
+  kernel_checker_workflow_id: 0
+  ubuntu_package_generation_id: 0
+  yocto_build_generation_id: -18
+  add_reviewer_id: -9
+  yocto_post_merge_build_id: 0
+
+  # Build environment
+  download_site: "Hyderabad"
+  operating_system: "Ubuntu22.04.3"
+
+  # Retry policy
+  retry_policy:
+    max_attempts: 3
+    backoff_multiplier: 2
+    initial_delay_seconds: 60

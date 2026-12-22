@@ -1,0 +1,351 @@
+name: Video PR Rollback & Revert Strategy
+description: "Automated rollback and revert capabilities for video-config merges"
+version: "1.0"
+
+# Rollback Strategy Configuration
+rollback:
+  enabled: true
+  auto_rollback: false
+  manual_trigger_enabled: true
+
+  # Automatic rollback triggers
+  auto_rollback_conditions:
+    - condition_id: "post_merge_test_failure"
+      condition_name: "Post-Merge Tests Failed"
+      enabled: true
+      trigger_after_minutes: 5
+      tests:
+        - type: "unit_tests"
+          required: true
+          timeout_minutes: 30
+        - type: "integration_tests"
+          required: true
+          timeout_minutes: 60
+        - type: "performance_tests"
+          required: false
+          timeout_minutes: 90
+      action: "auto_revert"
+      notification: true
+      grace_period_minutes: 0
+
+    - condition_id: "security_vulnerability"
+      condition_name: "Critical Security Vulnerability Detected"
+      enabled: true
+      trigger_after_minutes: 10
+      severity: "critical"
+      action: "auto_revert_and_block"
+      notification: true
+      escalate_to: ["security-team@qualcomm.com"]
+      grace_period_minutes: 0
+
+    - condition_id: "build_failure"
+      condition_name: "Post-Merge Build Failure"
+      enabled: true
+      trigger_after_minutes: 15
+      build_targets:
+        - "aarch64"
+        - "armv8-2a"
+      action: "auto_revert"
+      notification: true
+      grace_period_minutes: 10
+
+    - condition_id: "regression_detected"
+      condition_name: "Critical Regression Detected"
+      enabled: true
+      trigger_after_minutes: 30
+      regression_threshold: 15
+      action: "auto_revert"
+      notification: true
+      escalate_to: ["video-team@qualcomm.com"]
+      grace_period_minutes: 30
+
+    - condition_id: "deployment_failure"
+      condition_name: "Deployment to Production Failed"
+      enabled: true
+      trigger_after_minutes: 5
+      action: "auto_revert"
+      notification: true
+      grace_period_minutes: 0
+
+  # Manual rollback triggers
+  manual_rollback:
+    enabled: true
+    authorized_users:
+      - type: "team"
+        name: "video-team"
+      - type: "team"
+        name: "qualcomm-linux/video-admins"
+    approval_required: true
+    min_approvals: 1
+    escalation_enabled: true
+
+# Revert Strategy Configuration
+revert:
+  enabled: true
+  revert_method: "git_revert"  # or "git_reset"
+  revert_strategy: "single_commit"  # or "squash"
+
+  # Revert operations
+  revert_operations:
+    - operation_id: "pr_revert"
+      operation_name: "Revert PR Merge"
+      enabled: true
+      method: "git_revert"
+      preserve_commit_history: true
+      create_revert_commit: true
+      description_template: "Revert PR #{{ pr_number }}: {{ revert_reason }}"
+
+    - operation_id: "pr_reset"
+      operation_name: "Hard Reset to Previous State"
+      enabled: false
+      method: "git_reset"
+      preserve_commit_history: false
+      only_for_emergency: true
+      approval_required: true
+      min_approvals: 2
+
+  # Post-revert actions
+  post_revert_actions:
+    - action: "create_incident"
+      enabled: true
+      incident_template: "post_merge_rollback"
+      notify: true
+
+    - action: "post_comment"
+      enabled: true
+      repository: "qualcomm-linux/kernel-topics"
+      message_template: "revert_notification"
+
+    - action: "create_issue"
+      enabled: true
+      issue_template: "rollback_root_cause"
+      assign_to: ["pr_author", "video-team"]
+      labels: ["rollback", "investigation"]
+
+    - action: "notify_stakeholders"
+      enabled: true
+      slack_channel: "#video-incident"
+      email: true
+      escalate: true
+
+    - action: "run_analysis"
+      enabled: true
+      analysis_type: "root_cause_analysis"
+      create_report: true
+
+# Rollback Decision Tree
+decision_tree:
+  root: "failure_detected"
+
+  nodes:
+    - node_id: "failure_detected"
+      condition: "merge_validation_failed"
+      true_path: "severity_check"
+      false_path: "monitor"
+
+    - node_id: "severity_check"
+      condition: "failure_severity >= critical"
+      true_path: "immediate_rollback"
+      false_path: "notify_team"
+
+    - node_id: "immediate_rollback"
+      action: "auto_revert"
+      next_node: "post_revert_analysis"
+
+    - node_id: "notify_team"
+      action: "send_alert"
+      next_node: "await_decision"
+
+    - node_id: "await_decision"
+      timeout_minutes: 15
+      actions:
+        - "escalate_if_timeout"
+      next_node: "get_approval"
+
+    - node_id: "get_approval"
+      approvers: ["video-team", "video-admins"]
+      min_approvals: 1
+      condition: "approval_given"
+      true_path: "manual_revert"
+      false_path: "monitor"
+
+    - node_id: "manual_revert"
+      action: "execute_revert"
+      next_node: "post_revert_analysis"
+
+    - node_id: "post_revert_analysis"
+      action: "run_root_cause_analysis"
+      next_node: "incident_report"
+
+    - node_id: "incident_report"
+      action: "create_incident"
+      next_node: "notify_all"
+
+    - node_id: "notify_all"
+      action: "send_notifications"
+      channels: ["slack", "email", "jira"]
+      next_node: "complete"
+
+    - node_id: "monitor"
+      action: "continue_monitoring"
+      next_node: "complete"
+
+    - node_id: "complete"
+      action: "close"
+
+# Recovery procedures
+recovery_procedures:
+  - procedure_id: "standard_recovery"
+    procedure_name: "Standard Recovery"
+    steps:
+      - step_id: "stop_deployment"
+        step_name: "Stop Current Deployment"
+        action: "halt_deployment"
+        timeout_seconds: 60
+
+      - step_id: "revert_code"
+        step_name: "Revert Code Changes"
+        action: "execute_revert"
+        wait_for_completion: true
+
+      - step_id: "run_verification"
+        step_name: "Run Verification Tests"
+        action: "run_tests"
+        tests: ["smoke_tests", "critical_path_tests"]
+
+      - step_id: "redeploy"
+        step_name: "Redeploy Previous Version"
+        action: "deploy_previous_version"
+        wait_for_completion: true
+
+      - step_id: "verify_recovery"
+        step_name: "Verify Recovery Success"
+        action: "verify_deployment"
+
+  - procedure_id: "emergency_recovery"
+    procedure_name: "Emergency Recovery"
+    critical: true
+    requires_approval: true
+    steps:
+      - step_id: "hard_reset"
+        step_name: "Hard Reset to Known Good State"
+        action: "git_reset"
+        to_reference: "last_stable_tag"
+        force: true
+
+      - step_id: "clear_cache"
+        step_name: "Clear Build Caches"
+        action: "clear_cache"
+
+      - step_id: "redeploy_emergency"
+        step_name: "Emergency Redeploy"
+        action: "deploy"
+        skip_tests: false
+        parallel_deployment: true
+
+      - step_id: "verify_emergency"
+        step_name: "Verify Emergency Recovery"
+        action: "run_critical_tests"
+
+# Rollback notifications
+notifications:
+  pre_rollback:
+    slack:
+      enabled: true
+      channel: "#video-incident"
+      message: "⚠️ Initiating rollback for PR #{{ pr_number }}\nReason: {{ rollback_reason }}"
+      notify_users: ["@video-team", "@video-admins"]
+
+    email:
+      enabled: true
+      recipients: ["video-team@qualcomm.com", "video-admins@qualcomm.com"]
+      subject: "ALERT: PR #{{ pr_number }} Rollback Initiated"
+      importance: "high"
+
+  post_rollback:
+    slack:
+      enabled: true
+      channel: "#video-incident"
+      message: "✅ Rollback completed for PR #{{ pr_number }}\n{{ rollback_summary }}"
+
+    email:
+      enabled: true
+      recipients: ["{{ pr_author }}@qualcomm.com", "video-team@qualcomm.com"]
+      subject: "Rollback Completed: PR #{{ pr_number }}"
+
+    jira:
+      enabled: false
+      create_issue: true
+      issue_type: "Incident"
+      labels: ["rollback", "post-mortem"]
+
+  escalation:
+    enabled: true
+    escalate_after_minutes: 15
+    escalate_to:
+      - "video-admins@qualcomm.com"
+      - "engineering-leads@qualcomm.com"
+
+# Rollback history and audit
+audit:
+  enabled: true
+  track_rollbacks: true
+  retention_days: 365
+
+  tracked_events:
+    - "rollback_initiated"
+    - "rollback_approved"
+    - "rollback_executed"
+    - "rollback_verified"
+    - "rollback_reverted"
+
+  rollback_report:
+    enabled: true
+    frequency: "weekly"
+    include_metrics:
+      - "rollback_frequency"
+      - "average_rollback_time"
+      - "rollback_reasons_breakdown"
+      - "affected_prs"
+
+# Prevention measures
+prevention:
+  - measure_id: "stricter_testing"
+    measure_name: "Enhance Pre-Merge Testing"
+    enabled: true
+    implementation: "increase_test_coverage"
+
+  - measure_id: "staged_rollout"
+    measure_name: "Staged Rollout Strategy"
+    enabled: false
+    implementation: "deploy_to_canary_first"
+    canary_percentage: 10
+    canary_duration_hours: 24
+
+  - measure_id: "feature_flags"
+    measure_name: "Feature Flags for Kill Switch"
+    enabled: true
+    implementation: "wrap_new_features_in_flags"
+
+# Integration points
+integrations:
+  github:
+    enabled: true
+    sync_rollback_status: true
+    update_pr_status: true
+    create_revert_pr: true
+
+  slack:
+    enabled: true
+    send_alerts: true
+    ask_for_approval: true
+
+  jira:
+    enabled: false
+    create_incident: true
+    link_to_pr: true
+
+  incident_management:
+    enabled: true
+    system: "pagerduty"  # or "opsgenie"
+    trigger_on: ["critical_rollback"]

@@ -1,0 +1,351 @@
+{
+  "workflow": {
+    "name": "Video Upstream PR - Merge & Validate",
+    "description": "Coral workflow to monitor kernel-topics tech/mm/video PRs and validate against video-config",
+    "version": "1.0",
+    "enabled": true,
+    "created_date": "2026-12-22"
+  },
+  "triggers": [
+    {
+      "type": "github_webhook",
+      "name": "Kernel Topics Video Branch Monitor",
+      "repository": "qualcomm-linux/kernel-topics",
+      "events": ["pull_request"],
+      "filters": {
+        "branch_target": {
+          "type": "branch",
+          "branches": ["tech/mm/video"]
+        },
+        "pr_action": {
+          "actions": ["opened", "synchronize", "reopened"]
+        }
+      }
+    }
+  ],
+  "inputs": [
+    {
+      "name": "pr_number",
+      "type": "number",
+      "description": "PR number from kernel-topics",
+      "required": true,
+      "source": "github_webhook_pr_number"
+    },
+    {
+      "name": "pr_branch",
+      "type": "string",
+      "description": "Source branch name",
+      "required": true,
+      "default": "tech/mm/video",
+      "source": "github_webhook_head_ref"
+    },
+    {
+      "name": "pr_title",
+      "type": "string",
+      "description": "PR title",
+      "source": "github_webhook_pr_title"
+    },
+    {
+      "name": "pr_author",
+      "type": "string",
+      "description": "PR author",
+      "source": "github_webhook_pr_author"
+    },
+    {
+      "name": "run_validation_checks",
+      "type": "boolean",
+      "description": "Run additional validation checks",
+      "default": true
+    },
+    {
+      "name": "require_approval",
+      "type": "boolean",
+      "description": "Require approval before merge",
+      "default": true
+    }
+  ],
+  "jobs": [
+    {
+      "id": "pre-validation-lint",
+      "name": "Pre-Validation: Lint & Format Check",
+      "type": "github_action",
+      "enabled": true,
+      "runs_on": "ubuntu-latest",
+      "timeout_minutes": 15,
+      "steps": [
+        {
+          "name": "Checkout video-config",
+          "uses": "actions/checkout@v4",
+          "with": {
+            "repository": "qualcomm-linux/video-config",
+            "fetch_depth": 1
+          }
+        },
+        {
+          "name": "Checkout kernel-topics",
+          "uses": "actions/checkout@v4",
+          "with": {
+            "repository": "qualcomm-linux/kernel-topics",
+            "path": "kernel-topics",
+            "ref": "pull/${{ inputs.pr_number }}/head"
+          }
+        },
+        {
+          "name": "Run linting checks",
+          "run": "bash ./scripts/lint-check.sh kernel-topics"
+        },
+        {
+          "name": "Validate YAML syntax",
+          "run": "find kernel-topics -name '*.yml' -o -name '*.yaml' | xargs yamllint"
+        }
+      ],
+      "on_failure": "continue"
+    },
+    {
+      "id": "video-validate",
+      "name": "Video Topic Validation",
+      "type": "github_workflow",
+      "depends_on": ["pre-validation-lint"],
+      "timeout_minutes": 120,
+      "wait_for_completion": true,
+      "poll_interval_seconds": 30,
+      "github": {
+        "repository": "qualcomm-linux/video-config",
+        "workflow_file": ".github/workflows/video-topic-update.yml",
+        "trigger_type": "repository_dispatch",
+        "event_type": "video-topic-pr-opened",
+        "client_payload": {
+          "pr_number": "${{ inputs.pr_number }}",
+          "pr_branch": "${{ inputs.pr_branch }}",
+          "pr_title": "${{ inputs.pr_title }}",
+          "pr_author": "${{ inputs.pr_author }}",
+          "source_repo": "qualcomm-linux/kernel-topics"
+        }
+      },
+      "conditions": {
+        "success": "workflow_conclusion == 'success'",
+        "failure": "workflow_conclusion == 'failure'"
+      }
+    },
+    {
+      "id": "security-scan",
+      "name": "Security Vulnerability Scan",
+      "type": "github_action",
+      "depends_on": ["video-validate"],
+      "enabled": true,
+      "runs_on": "ubuntu-latest",
+      "timeout_minutes": 30,
+      "steps": [
+        {
+          "name": "Checkout merged candidate",
+          "uses": "actions/checkout@v4",
+          "with": {
+            "repository": "qualcomm-linux-stg/video-kernel",
+            "ref": "${{ jobs.video-validate.outputs.candidate_ref }}"
+          }
+        },
+        {
+          "name": "Run security scan (Trivy)",
+          "uses": "aquasecurity/trivy-action@master",
+          "with": {
+            "scan_type": "fs",
+            "scan_ref": ".",
+            "format": "sarif",
+            "output": "trivy-results.sarif"
+          }
+        },
+        {
+          "name": "Upload security results",
+          "uses": "github/codeql-action/upload-sarif@v2",
+          "with": {
+            "sarif_file": "trivy-results.sarif"
+          }
+        }
+      ],
+      "on_failure": "report"
+    },
+    {
+      "id": "compatibility-check",
+      "name": "Kernel Compatibility Check",
+      "type": "github_action",
+      "depends_on": ["video-validate"],
+      "enabled": true,
+      "runs_on": "ubuntu-latest",
+      "timeout_minutes": 60,
+      "steps": [
+        {
+          "name": "Check kernel version compatibility",
+          "run": "bash ./ci/check-kernel-compat.sh ${{ jobs.video-validate.outputs.candidate_sha }}"
+        },
+        {
+          "name": "Validate ABI compatibility",
+          "run": "bash ./ci/check-abi-compat.sh"
+        }
+      ],
+      "on_failure": "report"
+    },
+    {
+      "id": "post-status",
+      "name": "Post Validation Status",
+      "type": "github_comment",
+      "depends_on": ["video-validate", "security-scan", "compatibility-check"],
+      "when": "always()",
+      "github": {
+        "repository": "qualcomm-linux/kernel-topics",
+        "issue_number": "${{ inputs.pr_number }}",
+        "comment_template_file": "templates/pr-validation-report.md"
+      }
+    },
+    {
+      "id": "approval-check",
+      "name": "Approval Gate",
+      "type": "approval",
+      "depends_on": ["post-status"],
+      "when": "${{ inputs.require_approval == true && jobs.video-validate.result == 'success' }}",
+      "settings": {
+        "required_approvals": 1,
+        "reviewers": ["video-team", "qualcomm-linux/video-admins"],
+        "timeout_hours": 24,
+        "auto_dismiss_stale": true
+      }
+    },
+    {
+      "id": "merge-candidate",
+      "name": "Merge to Video Config",
+      "type": "github_action",
+      "depends_on": ["approval-check"],
+      "when": "success()",
+      "runs_on": "ubuntu-latest",
+      "timeout_minutes": 30,
+      "steps": [
+        {
+          "name": "Checkout video-config",
+          "uses": "actions/checkout@v4",
+          "with": {
+            "repository": "qualcomm-linux/video-config",
+            "token": "${{ secrets.PAT }}"
+          }
+        },
+        {
+          "name": "Merge candidate branch",
+          "env": {
+            "GH_TOKEN": "${{ secrets.PAT }}",
+            "CANDIDATE_REF": "${{ jobs.video-validate.outputs.candidate_ref }}",
+            "CANDIDATE_SHA": "${{ jobs.video-validate.outputs.candidate_sha }}"
+          },
+          "run": "bash ./ci/merge-candidate.sh"
+        }
+      ]
+    }
+  ],
+  "notifications": {
+    "slack": [
+      {
+        "channel": "#video-upstream-ci",
+        "triggers": {
+          "on_success": "✅ Video PR #{{ inputs.pr_number }} passed all validations",
+          "on_failure": "❌ Video PR #{{ inputs.pr_number }} validation failed",
+          "on_approval_required": "⏳ Video PR #{{ inputs.pr_number }} waiting for approval"
+        },
+        "thread_replies": true
+      }
+    ],
+    "email": [
+      {
+        "recipients": ["{{ inputs.pr_author }}@qualcomm.com", "video-team@qualcomm.com"],
+        "subject": "Video Config Validation - PR #{{ inputs.pr_number }}",
+        "triggers": {
+          "on_failure": true,
+          "on_success": false
+        }
+      }
+    ],
+    "github_status": {
+      "repository": "qualcomm-linux/kernel-topics",
+      "context": "coral/video-validation",
+      "description": "Video config validation status"
+    }
+  },
+  "approval_gates": [
+    {
+      "name": "Manual Merge Approval",
+      "type": "review",
+      "required_approvals": 1,
+      "reviewers": {
+        "teams": ["video-team", "qualcomm-linux/video-admins"],
+        "min_team_members": 1
+      },
+      "when": "${{ jobs.video-validate.result == 'success' }}",
+      "timeout_hours": 24,
+      "auto_dismiss_stale_approvals": true
+    }
+  ],
+  "rollback_strategy": {
+    "enabled": true,
+    "auto_rollback_on_failure": false,
+    "rollback_conditions": [
+      {
+        "condition": "post_merge_tests_fail",
+        "action": "revert_commit",
+        "notify": ["pr_author", "video-team"]
+      },
+      {
+        "condition": "security_vulnerability_detected",
+        "action": "revert_commit_and_block",
+        "notify": ["video-team", "security-team"]
+      }
+    ],
+    "revert_grace_period_minutes": 60
+  },
+  "outputs": [
+    {
+      "name": "candidate_ref",
+      "type": "string",
+      "description": "Staging repo candidate reference",
+      "value": "${{ jobs.video-validate.outputs.candidate_ref }}"
+    },
+    {
+      "name": "candidate_sha",
+      "type": "string",
+      "description": "Candidate commit SHA",
+      "value": "${{ jobs.video-validate.outputs.candidate_sha }}"
+    },
+    {
+      "name": "validation_status",
+      "type": "string",
+      "description": "Overall validation status",
+      "value": "{% if jobs.video-validate.result == 'success' %}PASSED{% else %}FAILED{% endif %}"
+    },
+    {
+      "name": "security_scan_result",
+      "type": "string",
+      "description": "Security scan results",
+      "value": "${{ jobs.security-scan.outputs.severity }}"
+    },
+    {
+      "name": "merge_status",
+      "type": "string",
+      "description": "Merge completion status",
+      "value": "${{ jobs.merge-candidate.result }}"
+    }
+  ],
+  "configuration": {
+    "github_workflow_repository_owner": "qualcomm-linux",
+    "github_workflow_repository": "video-config",
+    "workflow_name": "Video Topic Update - Merge & Validate",
+    "email_checker_workflow_id": 0,
+    "pre_merge_checker_workflow_id": 0,
+    "kernel_checker_workflow_id": 0,
+    "ubuntu_package_generation_id": 0,
+    "yocto_build_generation_id": -18,
+    "add_reviewer_id": -9,
+    "yocto_post_merge_build_id": 0,
+    "download_site": "Hyderabad",
+    "operating_system": "Ubuntu22.04.3",
+    "retry_policy": {
+      "max_attempts": 3,
+      "backoff_multiplier": 2,
+      "initial_delay_seconds": 60
+    }
+  }
+}
